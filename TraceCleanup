@@ -1,0 +1,178 @@
+# =============================================================
+#  Rob Run - HWID / Identity Trace Cleanup Script
+#  Based on full Il2Cpp dump RE of the game client
+#  Run as Administrator for registry cleanup
+#  THIS DOES NOT SPOOF - it removes old identity traces so
+#  the game generates fresh ones on next launch
+# =============================================================
+ 
+# Keep the window open if it crashes
+trap { Write-Host $_.Exception.Message -ForegroundColor Red; Read-Host "Press Enter to exit"; exit 1 }
+$ErrorActionPreference = "Continue"
+ 
+Write-Host ""
+Write-Host "========================================" -ForegroundColor Cyan
+Write-Host "  Rob Run Identity Trace Cleanup v1.0"  -ForegroundColor Cyan
+Write-Host "========================================" -ForegroundColor Cyan
+Write-Host ""
+Write-Host "This script removes disk traces that the game uses" -ForegroundColor Yellow
+Write-Host "to remember your device identity. It does NOT spoof" -ForegroundColor Yellow
+Write-Host ""
+Write-Host "Make sure the game is CLOSED before running this!" -ForegroundColor Red
+Write-Host ""
+ 
+$confirm = Read-Host "Continue? (y/n)"
+if ($confirm -ne 'y') {
+    Write-Host "Cancelled." -ForegroundColor Gray
+    Read-Host "Press Enter to exit"
+    exit
+}
+ 
+$cleaned = 0
+$failed = 0
+$skipped = 0
+ 
+function Do-Remove {
+    param([string]$path, [string]$desc)
+    if (Test-Path $path) {
+        try {
+            Remove-Item $path -Recurse -Force -ErrorAction Stop
+            Write-Host "  [CLEANED] $desc" -ForegroundColor Green
+            Write-Host "            $path" -ForegroundColor DarkGray
+            $script:cleaned++
+        } catch {
+            Write-Host "  [FAILED]  $desc" -ForegroundColor Red
+            Write-Host "            $path" -ForegroundColor DarkGray
+            $script:failed++
+        }
+    } else {
+        Write-Host "  [SKIP]    $desc (not found)" -ForegroundColor DarkGray
+        $script:skipped++
+    }
+}
+ 
+# -------------------------------------------------------
+Write-Host ""
+Write-Host "[1/6] Unity PlayerPrefs (Windows Registry)" -ForegroundColor White
+Write-Host "     The game stores settings keyed by your Steam ID here." -ForegroundColor DarkGray
+# -------------------------------------------------------
+ 
+Do-Remove "HKCU:\Software\Kefir\Rob Run" "Unity PlayerPrefs registry key"
+Do-Remove "HKCU:\Software\Unity\UnityGraphicsQuality" "Unity graphics quality prefs"
+ 
+# -------------------------------------------------------
+Write-Host ""
+Write-Host "[2/6] EOS SDK Device ID Token" -ForegroundColor White
+Write-Host "     Epic Online Services stores a unique device token." -ForegroundColor DarkGray
+# -------------------------------------------------------
+ 
+Do-Remove "$env:LOCALAPPDATA\EpicOnlineServices" "EOS SDK local storage"
+Do-Remove "$env:LOCALAPPDATA\Epic Online Services" "EOS alternate path 1"
+Do-Remove "$env:LOCALAPPDATA\EpicGamesLauncher" "EOS alternate path 2"
+ 
+# -------------------------------------------------------
+Write-Host ""
+Write-Host "[3/6] DevToDev Analytics Database" -ForegroundColor White
+Write-Host "     Stores DeviceIdentifiersEntry with BOTH current AND" -ForegroundColor DarkGray
+Write-Host "     previous device identifiers. SQLite database." -ForegroundColor DarkGray
+# -------------------------------------------------------
+ 
+# DevToDev stores under Unity persistentDataPath:
+# C:\Users\<user>\AppData\LocalLow\Kefir\Rob Run\
+$localLow = "$env:USERPROFILE\AppData\LocalLow\Kefir\Rob Run"
+ 
+if (Test-Path $localLow) {
+    # Find and delete any .db .sqlite files (DevToDev storage)
+    $dbFiles = Get-ChildItem $localLow -Recurse -Include "*.db","*.sqlite","*.sqlite3" -ErrorAction SilentlyContinue
+    if ($dbFiles) {
+        foreach ($f in $dbFiles) {
+            Do-Remove $f.FullName "DevToDev database: $($f.Name)"
+        }
+    } else {
+        Write-Host "  [SKIP]    No .db/.sqlite files found in LocalLow" -ForegroundColor DarkGray
+        $skipped++
+    }
+ 
+    # Also look for devtodev specific folders
+    $dtdFolders = Get-ChildItem $localLow -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'devtodev|dtd|analytics' }
+    if ($dtdFolders) {
+        foreach ($f in $dtdFolders) {
+            Do-Remove $f.FullName "DevToDev folder: $($f.Name)"
+        }
+    }
+} else {
+    Write-Host "  [SKIP]    LocalLow game folder not found" -ForegroundColor DarkGray
+    Write-Host "            Expected: $localLow" -ForegroundColor DarkGray
+    $skipped++
+}
+ 
+# -------------------------------------------------------
+Write-Host ""
+Write-Host "[4/6] Sentry Crash Reporter Installation ID" -ForegroundColor White
+Write-Host "     Persistent ID from file on disk or derived from MAC." -ForegroundColor DarkGray
+# -------------------------------------------------------
+ 
+if (Test-Path $localLow) {
+    $sentryFiles = Get-ChildItem $localLow -Recurse -Include ".installation","*.installation","sentry*" -ErrorAction SilentlyContinue
+    if ($sentryFiles) {
+        foreach ($f in $sentryFiles) {
+            Do-Remove $f.FullName "Sentry file: $($f.Name)"
+        }
+    } else {
+        Write-Host "  [SKIP]    No Sentry installation files found" -ForegroundColor DarkGray
+        $skipped++
+    }
+}
+ 
+Do-Remove "$env:LOCALAPPDATA\Sentry" "Sentry AppData folder"
+ 
+# -------------------------------------------------------
+Write-Host ""
+Write-Host "[5/6] Game Cache and Temp Files" -ForegroundColor White
+Write-Host "     Log files, crash dumps, temp data with identity info." -ForegroundColor DarkGray
+# -------------------------------------------------------
+ 
+Do-Remove "$env:LOCALAPPDATA\Temp\Kefir" "Unity temp/crash data"
+ 
+if (Test-Path $localLow) {
+    $logFiles = Get-ChildItem $localLow -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '\.(log|log\.bak)$' -or $_.Name -eq 'Player.log' -or $_.Name -eq 'Player-prev.log' -or $_.Name -eq 'output_log.txt' }
+    if ($logFiles) {
+        foreach ($f in $logFiles) {
+            Do-Remove $f.FullName "Game log: $($f.Name)"
+        }
+    }
+}
+ 
+Do-Remove "$env:LOCALAPPDATA\Unity\Analytics" "Unity Analytics cache"
+ 
+# -------------------------------------------------------
+Write-Host ""
+Write-Host "[6/6] Steam Cloud Saves (Local Cache)" -ForegroundColor White
+Write-Host "     Clearing local Steam userdata for the game." -ForegroundColor DarkGray
+# -------------------------------------------------------
+ 
+# Rob Run Steam AppID - you need to set this
+$appId = "4262460"
+$skipped++
+ 
+# -------------------------------------------------------
+Write-Host ""
+Write-Host "========================================" -ForegroundColor Cyan
+Write-Host "  RESULTS" -ForegroundColor Cyan
+Write-Host "========================================" -ForegroundColor Cyan
+Write-Host ""
+Write-Host "  Cleaned: $cleaned" -ForegroundColor Green
+if ($failed -gt 0) {
+    Write-Host "  Failed:  $failed" -ForegroundColor Red
+} else {
+    Write-Host "  Failed:  $failed" -ForegroundColor Gray
+}
+Write-Host "  Skipped: $skipped" -ForegroundColor Gray
+Write-Host ""
+ 
+if ($failed -gt 0) {
+    Write-Host "Some items failed - try running as Administrator!" -ForegroundColor Yellow
+    Write-Host ""
+}
+ 
+Read-Host "выйти - enter"
